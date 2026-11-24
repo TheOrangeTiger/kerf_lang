@@ -3,14 +3,15 @@ use crate::tokens::{Token, TokenType};
 use std::iter::Peekable;
 use std::vec::IntoIter;
 
-pub fn parser(tokens: Vec<Token>) -> Result<Vec<Statement>, Vec<ParseError>> {
+pub fn parser(tokens: Vec<Token>) -> Result<Vec<Statement>, ParseError> {
     let mut tokens = tokens.into_iter().peekable();
-    let mut errors = vec![];
+    // let mut errors = vec![];
     let mut statements = vec![];
     loop {
-        match tokens.next().unwrap_or(Token::EOF).get_token_type() {
+        let c = tokens.next().unwrap_or(Token::EOF).get_token_type_consume();
+        match c {
             TokenType::Questionmark => {
-                parse_function_or_declare(tokens);
+                statements.push(parse_function_or_declare(&mut tokens)?);
             }
             TokenType::Eof => break,
             _ => break,
@@ -20,7 +21,7 @@ pub fn parser(tokens: Vec<Token>) -> Result<Vec<Statement>, Vec<ParseError>> {
 }
 
 fn parse_function_or_declare(
-    mut tokens: Peekable<IntoIter<Token>>,
+    tokens: &mut Peekable<IntoIter<Token>>,
 ) -> Result<Statement, ParseError> {
     let token = tokens.next().unwrap_or(Token::EOF);
     let line = token.get_line();
@@ -145,33 +146,76 @@ fn parse_function_or_declare(
 }
 
 fn parse_expr(
-    expr_tokens: Vec<Token>,
-    expr_l: Option<Expression>
+    expr_tokens: &mut Peekable<IntoIter<Token>>,
+    min_bp: u8,
 ) -> Result<Expression, ParseError> {
-    let expr_tokens = expr_tokens.into_iter().peekable();
-    let tokenl: (Token, u8) = match expr_tokens.next() {
+    let mut left: Expression = match expr_tokens.next() {
         Some(t) => {
-            let s = match t.get_token_type() {
-                TokenType::Minus | TokenType::OpenParen | TokenType::Exclamationmark => 3u8,
-                TokenType::Multiply | TokenType::Divide | TokenType::Modulo => 2u8,
-                TokenType::Bool(_)
-                | TokenType::Number(_)
-                | TokenType::Decimal(_)
-                | TokenType::Identifier(_) => 0u8,
-                _ => return ParseError::from_token(&t, InvalidExpression),
-            };
-            (t, s)
+            let line = t.get_line();
+            match t.get_token_type_consume() {
+                TokenType::Exclamationmark => Expression::Unary {
+                    op: UnaryOp::Not,
+                    expression: Box::new(parse_expr(expr_tokens, 7)?),
+                },
+                TokenType::Minus => Expression::Unary {
+                    op: UnaryOp::Neg,
+                    expression: Box::new(parse_expr(expr_tokens, 7)?),
+                },
+                TokenType::OpenParen => {
+                    let e = parse_expr(expr_tokens, 0)?;
+                    let t = expr_tokens.next().unwrap_or(Token::EOF);
+                    if t.get_token_type() != &TokenType::CloseParen {
+                        return ParseError::from_token(&t, ExpectedCloseParen);
+                    }
+                    e
+                }
+                TokenType::Number(n) => Expression::Number(n),
+                TokenType::Decimal(d) => Expression::Decimal(d),
+                TokenType::Bool(b) => Expression::Bool(b),
+                TokenType::Identifier(x) => Expression::Identifier(x),
+                _ => return ParseError::from_line(line, UnexpectedTokenInExpression),
+            }
         }
-        None => panic!("EOF got through token check"),
+        None => panic!("EOF got through type check"),
     };
-    let token1: (Token, u8) = match expr_tokens.next() {
-        Some()
+    loop {
+        match expr_tokens.peek() {
+            Some(t) => {
+                let bind: (u8, BinaryOp) = match t.get_token_type() {
+                    TokenType::Minus => (5, BinaryOp::Subtract),
+                    TokenType::Plus => (5, BinaryOp::Add),
+                    TokenType::Multiply => (6, BinaryOp::Multiply),
+                    TokenType::Divide => (6, BinaryOp::Divide),
+                    TokenType::Modulo => (6, BinaryOp::Modulo),
+                    TokenType::IsEqualTo => (3, BinaryOp::Eq),
+                    TokenType::IsNotEqualTo => (3, BinaryOp::NotEq),
+                    TokenType::IsGreaterThan => (4, BinaryOp::Greater),
+                    TokenType::IsGreaterThanOrEqualTo => (4, BinaryOp::GreaterEq),
+                    TokenType::IsLessThan => (4, BinaryOp::Less),
+                    TokenType::IsLessThanOrEqualTo => (4, BinaryOp::LessEq),
+                    TokenType::Or => (1, BinaryOp::Or),
+                    TokenType::And => (2, BinaryOp::And),
+                    _ => break,
+                };
+                if min_bp >= bind.0 {
+                    break;
+                }
+                expr_tokens.next();
+                let right = parse_expr(expr_tokens, bind.0)?;
+                left = Expression::Binary {
+                    op: bind.1,
+                    expression0: Box::new(left),
+                    expression1: Box::new(right),
+                };
+            }
+            None => break,
+        }
     }
-    Ok(())
+    Ok(left)
 }
 
 fn parse_declare(
-    mut tokens: Peekable<IntoIter<Token>>,
+    tokens: &mut Peekable<IntoIter<Token>>,
     type_of: Type,
     identifier: String,
 ) -> Result<Statement, ParseError> {
@@ -180,14 +224,14 @@ fn parse_declare(
         let token = tokens
             .next()
             .expect("EOF got through semicolon token check");
-        if token.get_token_type() == &TokenType::Semicolon
-            || token.get_token_type() == &TokenType::Eof
-        {
-            break;
+        match token.get_token_type() {
+            TokenType::Semicolon => break,
+            TokenType::Eof => return ParseError::from_token(&token, ExpectedSemicolon),
+            _ => (),
         }
         expr.push(token);
     }
-    let value = parse_expr(tokens, expr)?;
+    let value = parse_expr(&mut expr.into_iter().peekable(), 0)?;
     Ok(Statement::Declare {
         identifier,
         value,
@@ -196,14 +240,35 @@ fn parse_declare(
 }
 
 fn parse_function(
-    mut tokens: Peekable<IntoIter<Token>>,
+    tokens: &mut Peekable<IntoIter<Token>>,
     return_type: Option<Type>,
     identifier: String,
     arguments: Option<Vec<(String, Type)>>,
 ) -> Result<Statement, ParseError> {
-    ()
+    let mut body = vec![];
+    let mut nest_level = 0;
+    loop {
+        let token = tokens
+            .next()
+            .expect("EOF got through semicolon token check");
+        match token.get_token_type() {
+            TokenType::CloseBrace => {
+                if nest_level == 0 {
+                    break;
+                } else {
+                    nest_level -= 1;
+                }
+            }
+            TokenType::OpenBrace => nest_level += 1,
+            TokenType::Eof => return ParseError::from_token(&token, ExpectedSemicolon),
+            _ => (),
+        }
+        body.push(token);
+    }
+    todo!()
 }
 
+#[derive(Debug)]
 pub struct ParseError {
     type_of: ParseErrorType,
     line_number: u64,
@@ -223,6 +288,7 @@ impl ParseError {
     }
 }
 
+#[derive(Debug)]
 pub enum ParseErrorType {
     ExpectedIdentifier,
     ExpectedTypeAnnotation,
@@ -230,18 +296,21 @@ pub enum ParseErrorType {
     ExpectedOpenSqOrOpenBrace,
     ExpectedEqualSign,
     ExpectedCloseSq,
+    ExpectedCloseParen,
     ExpectedOpenBrace,
     ExpectedValue,
     ExpectedExpression,
-    InvalidExpression,
+    ExpectedSemicolon,
+    UnexpectedTokenInExpression,
     InvalidTypeAnnotation,
     CouldNotInferTypeOfDeclaredVar,
 }
 
+#[derive(Debug)]
 pub enum Statement {
     Declare {
         identifier: String,
-        value: Option<Expression>,
+        value: Expression,
         type_of: Type,
     },
     Reassign {
@@ -253,20 +322,22 @@ pub enum Statement {
     If {
         condition: Expression,
         then_do: Vec<Statement>,
-        else_do: Option<Vec<Statement>>,
+        else_do: Option<Box<Statement>>,
     },
     While {
         condition: Expression,
-        then_do: Vec<Statement>,
+        then_do: Box<Statement>,
     },
     Fn {
         identifier: String,
         arguments: Vec<(String, Type)>,
-        then_do: Vec<Statement>,
+        return_type: Option<Type>,
+        then_do: Box<Statement>,
     },
     Return(Option<Expression>),
 }
 
+#[derive(Debug)]
 pub enum Type {
     Num,
     Dec,
@@ -283,9 +354,10 @@ impl Type {
     }
 }
 
+#[derive(Debug)]
 pub enum Expression {
     Number(i64),
-    Float(f64),
+    Decimal(f64),
     Bool(bool),
     Identifier(String),
     Unary {
@@ -299,16 +371,19 @@ pub enum Expression {
     }, // Binary meaning two expressions
 }
 
+#[derive(Debug)]
 pub enum UnaryOp {
     Neg,
     Not,
 }
 
+#[derive(Debug)]
 pub enum BinaryOp {
     Add,
     Subtract,
     Multiply,
     Divide,
+    Modulo,
     Eq,
     NotEq,
     Less,

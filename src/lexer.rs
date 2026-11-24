@@ -100,7 +100,7 @@ pub fn lex_code(code: String) -> Result<Vec<Token>, Vec<LexError>> {
             Some(';') => tokens.push(Token::new(TokenType::Semicolon, line_number)),
             Some(',') => tokens.push(Token::new(TokenType::Comma, line_number)),
             Some('?') => tokens.push(Token::new(TokenType::Questionmark, line_number)),
-            Some(x) if x.is_numeric() => {
+            Some(x) if x.is_ascii_digit() => {
                 let mut number = x.to_string();
                 while code.peek().is_some_and(|c| c.is_ascii_digit() || c == &'.') {
                     if let Some(c_sanitized) = code.next() {
@@ -123,7 +123,7 @@ pub fn lex_code(code: String) -> Result<Vec<Token>, Vec<LexError>> {
                     }
                 }
             }
-            Some(x) if x.is_alphabetic() || x == '_' => {
+            Some(x) if x.is_ascii_alphabetic() || x == '_' => {
                 let mut word = x.to_string();
                 while code
                     .peek()
