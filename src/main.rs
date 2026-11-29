@@ -3,8 +3,14 @@ mod parser;
 mod tokens;
 
 fn main() {
-    let tokens = "?x = !10+36 == 284 - x;".into();
-    let tokens = lexer::lex_code(tokens);
-    let parsed_declare = parser::parser(tokens.unwrap());
-    println!("{:#?}", parsed_declare);
+    let tokens = "?x(x[num], y[num]) [num] {
+        ?x = 10
+        }"
+    .into();
+    let tokens = lexer::lex_code(tokens).unwrap();
+    tokens.iter().for_each(|x| println!("{}", x));
+    let parsed_declare = parser::parser(tokens);
+    if let Err(e) = parsed_declare {
+        println!("{}", e);
+    };
 }

@@ -1,3 +1,6 @@
+use crate::tokens::TokenType::*;
+use std::fmt::{Display, Formatter, Result as FmtRslt};
+
 #[derive(Debug, PartialEq, Clone)]
 pub struct Token {
     token_type: TokenType,
@@ -19,10 +22,11 @@ impl Token {
     pub fn get_token_type_consume(self) -> TokenType {
         self.token_type
     }
-    pub const EOF: Token = Token {
-        token_type: TokenType::Eof,
-        line_number: 0,
-    };
+}
+impl Display for Token {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtRslt {
+        write!(f, "Token {} in line {}", self.token_type, self.line_number)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -92,5 +96,54 @@ impl TokenType {
             x if x.is_ascii() => Ok(TokenType::Identifier(x.to_string())),
             _ => Err(word),
         }
+    }
+}
+impl Display for TokenType {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtRslt {
+        let s = match self {
+            Identifier(i) => &format!("Identifier '{}'", i),
+            Number(n) => &format!("Number '{}'", n),
+            Decimal(d) => &format!("Decimal '{}'", d),
+            Bool(b) => &format!("Boolean '{}'", b),
+            NumType => "Number",
+            DecType => "Decimal",
+            BolType => "Boolean",
+            If => "if",
+            Elif => "elif",
+            Else => "else",
+            While => "while",
+            Return => "return",
+            IsEqualTo => "==",
+            IsNotEqualTo => "!=",
+            IsGreaterThan => ">",
+            IsLessThan => "<",
+            IsGreaterThanOrEqualTo => ">=",
+            IsLessThanOrEqualTo => "<=",
+            And => "&&",
+            Or => "||",
+            Equals => "=",
+            Plus => "+",
+            PlusEqual => "+=",
+            Minus => "-",
+            MinusEqual => "-=",
+            Multiply => "*",
+            MultiplyEqual => "*=",
+            Divide => "/",
+            DivideEqual => "/=",
+            Modulo => "%",
+            ModuloEqual => "%=",
+            OpenParen => "(",
+            CloseParen => ")",
+            OpenBrace => "{",
+            CloseBrace => "}",
+            OpenSq => "[",
+            CloseSq => "]",
+            Questionmark => "?",
+            Exclamationmark => "!",
+            Semicolon => ";",
+            Comma => ",",
+            Eof => "End Of File",
+        };
+        write!(f, "{}", s)
     }
 }
