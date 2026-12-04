@@ -7,80 +7,103 @@ trait OnErrorConsume {
     fn unwrap_push_or_consume(
         &mut self,
         tokens: &mut TokenStream,
+        errors: &mut Vec<ParseError>,
         value: Result<impl IntoStatement, ParseError>,
-    ) -> Result<(), ParseError>;
+    ) -> bool;
 }
 
 impl OnErrorConsume for Vec<Statement> {
     fn unwrap_push_or_consume(
         &mut self,
         tokens: &mut TokenStream,
+        errors: &mut Vec<ParseError>,
         value: Result<impl IntoStatement, ParseError>,
-    ) -> Result<(), ParseError> {
+    ) -> bool {
         let Err(e) = value else {
             self.push(value.unwrap().into_statement());
-            return Ok(());
+            return false;
         };
         loop {
-            let Some(t) = tokens.next() else {
-                return Err(e);
+            let Some(t) = tokens.peek(1) else {
+                break;
             };
             match t.get_token_type() {
-                TokenType::CloseBrace => return Err(e),
-                TokenType::Semicolon => return Err(e),
-                TokenType::Eof => return Err(e),
-                _ => (),
+                TokenType::CloseBrace | TokenType::Eof => break,
+                TokenType::Semicolon => {
+                    tokens.next();
+                    break;
+                }
+                _ => {
+                    tokens.next();
+                }
             }
         }
+        errors.push(e);
+        true
     }
 }
 
 pub fn parser(mut tokens: TokenStream) -> Result<Vec<Statement>, Vec<ParseError>> {
+    println!("Chk1");
     let mut errors = vec![];
-    loop {
-        match parse_statements(&mut tokens, false) {
-            Ok(o) if errors.is_empty() => return Ok(o),
-            Ok(_) => break,
-            Err(e) => errors.push(e),
-        }
+    let statements = parse_statements(&mut tokens, false, &mut errors);
+    if errors.is_empty() {
+        Ok(statements)
+    } else {
+        Err(errors)
     }
-    Err(errors)
 }
 
 fn parse_statements(
     tokens: &mut TokenStream,
     in_block: bool,
-) -> Result<Vec<Statement>, ParseError> {
+    errors: &mut Vec<ParseError>,
+) -> Vec<Statement> {
+    println!("Chk2");
     let mut statements = vec![];
+    let mut allow_free_close_paren_consumption = 0;
     loop {
         let c = tokens.peek(1);
         let Some(c) = c else {
-            return Ok(statements);
+            return statements;
         };
         match c.get_token_type() {
+            TokenType::CloseParen if allow_free_close_paren_consumption != 0 => {
+                tokens.next();
+            }
             TokenType::Questionmark => {
                 tokens.next();
-                let value = parse_function_or_declare(tokens);
-                statements.unwrap_push_or_consume(tokens, value)?;
+                let value = parse_function_or_declare(tokens, errors);
+                if statements.unwrap_push_or_consume(tokens, errors, value) {
+                    allow_free_close_paren_consumption = 2;
+                };
             }
             TokenType::Identifier(id) => {
+                println!("Chk3");
                 let value = parse_function_call_or_reassign(id.clone(), tokens);
-                statements.unwrap_push_or_consume(tokens, value)?;
+                statements.unwrap_push_or_consume(tokens, errors, value);
             }
             TokenType::CloseBrace if in_block => {
                 tokens.next();
-                return Ok(statements);
+                return statements;
+            }
+            TokenType::CloseBrace => {
+                errors.push(ParseError::from_token::<()>(&c, UnexpectedCloseBrace).unwrap_err());
             }
             TokenType::Semicolon => {
                 tokens.next();
             }
-            TokenType::Eof if in_block => return ParseError::from_token(&c, ExpectedCloseBrace),
-            TokenType::Eof => return Ok(statements),
+            TokenType::Eof if in_block => {
+                errors.push(ParseError::from_token::<()>(&c, ExpectedCloseBrace).unwrap_err());
+                return statements;
+            }
+            TokenType::Eof => return statements,
             _ => {
                 let value = parse_expr(tokens, 0);
-                statements.unwrap_push_or_consume(tokens, value)?;
+                statements.unwrap_push_or_consume(tokens, errors, value);
             }
         }
+        allow_free_close_paren_consumption -= 1;
     }
 }
 
@@ -88,19 +111,47 @@ fn parse_function_call_or_reassign(
     id: String,
     tokens: &mut TokenStream,
 ) -> Result<Statement, ParseError> {
-    let token = tokens.peek(2).expect("EOF got through type check");
-    match token.get_token_type() {
-        TokenType::Equals => todo!(),
-        TokenType::PlusEqual => todo!(),
-        TokenType::MinusEqual => todo!(),
-        TokenType::MultiplyEqual => todo!(),
-        TokenType::DivideEqual => todo!(),
-        TokenType::ModuloEqual => todo!(),
-        _ => return Ok(Statement::Expression(parse_expr(tokens, 0)?)),
+    println!("Chk4");
+    let token = tokens.peek_clone(2).expect("EOF got through type check");
+    let mut op_eq = |op, id: String| {
+        tokens.next();
+        tokens.next();
+        Ok(Statement::Reassign {
+            identifier: id.clone(),
+            value: Expression::Binary {
+                op: op,
+                expression0: Box::new(Expression::Identifier(id)),
+                expression1: Box::new(parse_expr(tokens, 0)?),
+            },
+        })
+    };
+    let ret_val = match token.get_token_type() {
+        TokenType::Equals => Ok(Statement::Reassign {
+            identifier: id,
+            value: parse_expr(tokens, 0)?,
+        }),
+        TokenType::PlusEqual => {
+            println!("Chk5");
+            op_eq(BinaryOp::Add, id)
+        }
+        TokenType::MinusEqual => op_eq(BinaryOp::Subtract, id),
+        TokenType::MultiplyEqual => op_eq(BinaryOp::Multiply, id),
+        TokenType::DivideEqual => op_eq(BinaryOp::Divide, id),
+        TokenType::ModuloEqual => op_eq(BinaryOp::Modulo, id),
+        _ => Ok(Statement::Expression(parse_expr(tokens, 0)?)),
+    };
+    let semi_check = tokens.peek(1).expect("EOF got through type check");
+    if semi_check.get_token_type() == &TokenType::Semicolon {
+        tokens.next();
+        return ret_val;
     }
+    return ParseError::from_token(&semi_check, ExpectedSemicolonVariableReassign);
 }
 
-fn parse_function_or_declare(tokens: &mut TokenStream) -> Result<Statement, ParseError> {
+fn parse_function_or_declare(
+    tokens: &mut TokenStream,
+    errors: &mut Vec<ParseError>,
+) -> Result<Statement, ParseError> {
     let err = ParseError::from_token(
         tokens.peek(1).expect("EOF got through type check"),
         ExpectedIdentifierDeclareFnVar,
@@ -245,8 +296,9 @@ fn parse_function_or_declare(tokens: &mut TokenStream) -> Result<Statement, Pars
                 TokenType::OpenBrace => None,
                 _ => return ParseError::from_token(&token, ExpectedOpenSqOrOpenBrace),
             };
+            let statements = parse_statements(tokens, true, errors);
             return Ok(Statement::Fn {
-                then_do: Box::new(Statement::Block(parse_statements(tokens, true)?)),
+                then_do: Box::new(Statement::Block(statements)),
                 identifier,
                 arguments: args_and_types,
                 return_type,
@@ -270,10 +322,15 @@ fn parse_function_call(tokens: &mut TokenStream, id: String) -> Result<Expressio
     }
     loop {
         exprs.push(parse_expr(tokens, 0)?);
-        let t = tokens.next().expect("EOF got through type check");
+        let t = tokens.peek(1).expect("EOF got through type check");
         match t.get_token_type() {
-            TokenType::Comma => (),
-            TokenType::CloseParen => break,
+            TokenType::Comma => {
+                tokens.next();
+            }
+            TokenType::CloseParen => {
+                tokens.next();
+                break;
+            }
             _ => return ParseError::from_token(&t, ExpectedCloseParenOrCommaFunctionCall),
         }
     }
@@ -298,10 +355,11 @@ fn parse_expr(tokens: &mut TokenStream, min_bp: u8) -> Result<Expression, ParseE
             },
             TokenType::OpenParen => {
                 let e = parse_expr(tokens, 0)?;
-                let t = tokens.next().expect("EOF got through type check");
+                let t = tokens.peek(1).expect("EOF got through type check");
                 if t.get_token_type() != &TokenType::CloseParen {
                     return ParseError::from_token(&t, ExpectedCloseParenInExpr);
                 }
+                tokens.next();
                 e
             }
             TokenType::Number(n) => Expression::Number(n),
@@ -316,10 +374,6 @@ fn parse_expr(tokens: &mut TokenStream, min_bp: u8) -> Result<Expression, ParseE
                     }
                     _ => Expression::Identifier(x),
                 }
-            }
-            TokenType::Eof => {
-                tokens.add_eof();
-                return error;
             }
             _ => {
                 tokens.add_token(revert_token);
@@ -370,10 +424,11 @@ fn parse_declare(
     identifier: String,
 ) -> Result<Statement, ParseError> {
     let value = parse_expr(tokens, 0)?;
-    let token = tokens.next().expect("EOF got through token check");
+    let token = tokens.peek(1).expect("EOF got through token check");
     if token.get_token_type() != &TokenType::Semicolon {
         return ParseError::from_token(&token, ExpectedSemicolon);
     }
+    tokens.next();
     Ok(Statement::Declare {
         identifier,
         value,
@@ -426,11 +481,13 @@ pub enum ParseErrorType {
     ExpectedCloseBrace,
     ExpectedOpenBrace,
     ExpectedSemicolon,
+    ExpectedSemicolonVariableReassign,
     ExpectedIdentifierAfterComma,
     ExpectedCloseParenOrCommaFunctionCall,
     UnexpectedTokenInExpression,
     InvalidTypeAnnotation,
     CouldNotInferTypeOfDeclaredVar,
+    UnexpectedCloseBrace,
 }
 impl Display for ParseErrorType {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtRslt {
@@ -473,6 +530,9 @@ impl Display for ParseErrorType {
             ExpectedCloseBrace => "Expected '}' in function declaration ( ?x() { >>> } <<< )",
             ExpectedOpenBrace => "Expected '{' in function declaration ( ?x() >>> { <<< } )",
             ExpectedSemicolon => "Expected ';' in variable declaration ( ?x = 10 >>> ; <<< )",
+            ExpectedSemicolonVariableReassign => {
+                "Expected ';' in variable reassignment ( x = 10 >>> ; <<< )"
+            }
             UnexpectedTokenInExpression => "Unexpected token in expression",
             InvalidTypeAnnotation => {
                 "Expected type annotation in variable declaration ( ?x [ >>> num <<< ] = 10; )"
@@ -486,6 +546,7 @@ impl Display for ParseErrorType {
             ExpectedIdentifierAfterComma => {
                 "Expected variable after comma in function declaration ( ?x(y[num], >>> z <<< [num]) {} )"
             }
+            UnexpectedCloseBrace => "Unexpected '}' in program, please remove it",
         };
         write!(f, "{}", s)
     }

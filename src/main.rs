@@ -4,9 +4,9 @@ mod parser;
 mod tokens;
 
 fn main() {
-    let tokens = "?f() { 1 + } ?y = ; 5;".into();
+    let tokens = "x /= 10 + 31 * f(1);".into();
     let tokens = lexer::lex_code(tokens);
-    let print_tokens = true;
+    let print_tokens = false;
     let tokens = match tokens {
         Err(e) => {
             e.iter().for_each(|x| println!("{}", x));

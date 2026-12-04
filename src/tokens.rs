@@ -34,17 +34,8 @@ impl TokenStream {
             None
         }
     }
-    pub fn add_eof(&mut self) {
-        self.stream.push(Token {
-            char_number: 0,
-            token_type: TokenType::Eof,
-            line_number: 0,
-        });
-    }
     pub fn add_token(&mut self, token: Token) {
-        self.stream.reverse();
         self.stream.push(token);
-        self.stream.reverse();
     }
 }
 
