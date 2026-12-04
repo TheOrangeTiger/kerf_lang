@@ -1,47 +1,108 @@
+use crate::ast::*;
 use crate::parser::ParseErrorType::*;
-use crate::tokens::{Token, TokenType};
+use crate::tokens::{Token, TokenStream, TokenType};
 use std::fmt::{Display, Formatter, Result as FmtRslt};
-use std::iter::Peekable;
-use std::vec::IntoIter;
 
-pub fn parser(tokens: Vec<Token>) -> Result<Vec<Statement>, ParseError> {
-    let mut tokens = tokens.into_iter().peekable();
-    parse_statements(&mut tokens, false)
+trait OnErrorConsume {
+    fn unwrap_push_or_consume(
+        &mut self,
+        tokens: &mut TokenStream,
+        value: Result<impl IntoStatement, ParseError>,
+    ) -> Result<(), ParseError>;
+}
+
+impl OnErrorConsume for Vec<Statement> {
+    fn unwrap_push_or_consume(
+        &mut self,
+        tokens: &mut TokenStream,
+        value: Result<impl IntoStatement, ParseError>,
+    ) -> Result<(), ParseError> {
+        let Err(e) = value else {
+            self.push(value.unwrap().into_statement());
+            return Ok(());
+        };
+        loop {
+            let Some(t) = tokens.next() else {
+                return Err(e);
+            };
+            match t.get_token_type() {
+                TokenType::CloseBrace => return Err(e),
+                TokenType::Semicolon => return Err(e),
+                TokenType::Eof => return Err(e),
+                _ => (),
+            }
+        }
+    }
+}
+
+pub fn parser(mut tokens: TokenStream) -> Result<Vec<Statement>, Vec<ParseError>> {
+    let mut errors = vec![];
+    loop {
+        match parse_statements(&mut tokens, false) {
+            Ok(o) if errors.is_empty() => return Ok(o),
+            Ok(_) => break,
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(errors)
 }
 
 fn parse_statements(
-    tokens: &mut Peekable<IntoIter<Token>>,
+    tokens: &mut TokenStream,
     in_block: bool,
 ) -> Result<Vec<Statement>, ParseError> {
     let mut statements = vec![];
     loop {
-        let c = tokens.next().expect("No EOF in stream");
+        let c = tokens.peek(1);
+        let Some(c) = c else {
+            return Ok(statements);
+        };
         match c.get_token_type() {
             TokenType::Questionmark => {
-                statements.push(parse_function_or_declare(tokens)?);
+                tokens.next();
+                let value = parse_function_or_declare(tokens);
+                statements.unwrap_push_or_consume(tokens, value)?;
             }
             TokenType::Identifier(id) => {
-                statements.push(parse_function_call_or_reassign(id.clone(), tokens)?);
+                let value = parse_function_call_or_reassign(id.clone(), tokens);
+                statements.unwrap_push_or_consume(tokens, value)?;
+            }
+            TokenType::CloseBrace if in_block => {
+                tokens.next();
+                return Ok(statements);
+            }
+            TokenType::Semicolon => {
+                tokens.next();
             }
             TokenType::Eof if in_block => return ParseError::from_token(&c, ExpectedCloseBrace),
             TokenType::Eof => return Ok(statements),
-            _ => return ParseError::from_token(&c, UnexpectedToken),
+            _ => {
+                let value = parse_expr(tokens, 0);
+                statements.unwrap_push_or_consume(tokens, value)?;
+            }
         }
     }
 }
 
 fn parse_function_call_or_reassign(
     id: String,
-    tokens: &mut Peekable<IntoIter<Token>>,
+    tokens: &mut TokenStream,
 ) -> Result<Statement, ParseError> {
-    todo!()
+    let token = tokens.peek(2).expect("EOF got through type check");
+    match token.get_token_type() {
+        TokenType::Equals => todo!(),
+        TokenType::PlusEqual => todo!(),
+        TokenType::MinusEqual => todo!(),
+        TokenType::MultiplyEqual => todo!(),
+        TokenType::DivideEqual => todo!(),
+        TokenType::ModuloEqual => todo!(),
+        _ => return Ok(Statement::Expression(parse_expr(tokens, 0)?)),
+    }
 }
 
-fn parse_function_or_declare(
-    tokens: &mut Peekable<IntoIter<Token>>,
-) -> Result<Statement, ParseError> {
+fn parse_function_or_declare(tokens: &mut TokenStream) -> Result<Statement, ParseError> {
     let err = ParseError::from_token(
-        tokens.peek().expect("EOF got through type check"),
+        tokens.peek(1).expect("EOF got through type check"),
         ExpectedIdentifierDeclareFnVar,
     );
     let token = tokens.next().expect("EOF got through type check");
@@ -55,7 +116,7 @@ fn parse_function_or_declare(
             let type_token = tokens
                 .next()
                 .expect("EOF got through sq bracket token check");
-            let type_of = match Type::from_token(&type_token) {
+            let type_of = match Type::from_token(&type_token, false) {
                 Some(t) => t,
                 None => {
                     return ParseError::from_token(&type_token, InvalidTypeAnnotation);
@@ -78,35 +139,40 @@ fn parse_function_or_declare(
             return parse_declare(tokens, type_of, identifier);
         }
         TokenType::Equals => {
-            let token = tokens.peek().expect("EOF got through equals token check");
-            let type_of = match Type::from_token(&token) {
-                Some(t) => t,
-                None => {
-                    let mut tokens_for_type_check = tokens.clone();
-                    loop {
-                        let token = tokens_for_type_check.next().expect("EOF got through check");
-                        match token.get_token_type() {
-                            TokenType::Number(_) => {
-                                break Type::Num;
-                            }
-                            TokenType::Bool(_) => {
-                                break Type::Bol;
-                            }
-                            TokenType::Decimal(_) => {
-                                break Type::Dec;
-                            }
-                            TokenType::Eof | TokenType::Semicolon => {
-                                return ParseError::from_token(
-                                    &token,
-                                    CouldNotInferTypeOfDeclaredVar,
-                                );
-                            }
-                            _ => (),
-                        }
+            let mut idx = 1usize;
+            let mut type_of = None;
+            loop {
+                let tplus1 = tokens.peek_clone(idx + 1);
+                let token = tokens.peek(idx).expect("EOF got through check");
+                let t = token.get_token_type();
+                match t {
+                    TokenType::Identifier(_)
+                        if tplus1
+                            .expect("EOF got through check")
+                            .get_token_type_consume()
+                            == TokenType::OpenParen =>
+                    {
+                        return ParseError::from_token(&token, CouldNotInferTypeOfDeclaredVar);
                     }
+                    TokenType::Eof | TokenType::Semicolon if type_of.is_none() => {
+                        return ParseError::from_token(&token, CouldNotInferTypeOfDeclaredVar);
+                    }
+                    TokenType::Semicolon => break,
+                    TokenType::Eof => return ParseError::from_token(&token, ExpectedSemicolon),
+                    _ => match Type::from_token(&token, true) {
+                        Some(type_detected) => match type_of {
+                            Some(t) if t != Type::Bol && type_detected == Type::Bol => {
+                                type_of = Some(type_detected);
+                            }
+                            None => type_of = Some(type_detected),
+                            _ => (),
+                        },
+                        None => (),
+                    },
                 }
-            };
-            return parse_declare(tokens, type_of, identifier);
+                idx += 1;
+            }
+            return parse_declare(tokens, type_of.unwrap(), identifier);
         }
         TokenType::OpenParen => {
             let mut args_and_types = vec![];
@@ -116,12 +182,11 @@ fn parse_function_or_declare(
                     .expect("EOF got through open paren token check");
                 if token.get_token_type() == &TokenType::CloseParen {
                     break;
-                } else if !matches!(token.get_token_type(), TokenType::Identifier(_)) {
-                    return ParseError::from_token(&token, ExpectedIdentifierFnArgs);
                 }
+                let err = ParseError::from_token(&token, ExpectedIdentifierFnArgs);
                 let identifier = match token.get_token_type_consume() {
                     TokenType::Identifier(id) => id,
-                    _ => unreachable!(),
+                    _ => return err,
                 };
                 let token = tokens.next().expect("EOF got through token type check");
                 match token.get_token_type() {
@@ -131,7 +196,7 @@ fn parse_function_or_declare(
                 let type_of = tokens
                     .next()
                     .expect("EOF got through identifier token check");
-                let Some(type_of) = Type::from_token(&type_of) else {
+                let Some(type_of) = Type::from_token(&type_of, false) else {
                     return ParseError::from_token(
                         &type_of,
                         ExpectedTypeAnnotationInFunctionDeclaration,
@@ -143,11 +208,15 @@ fn parse_function_or_declare(
                     TokenType::CloseSq => (),
                     _ => return ParseError::from_token(&token, ExpectedCloseSqFnArgsTypes),
                 }
-                let token = tokens.peek().expect("EOF got through token type check");
+                let token = tokens.peek(1).expect("EOF got through token type check");
                 match token.get_token_type() {
                     TokenType::CloseParen => (),
                     TokenType::Comma => {
                         tokens.next();
+                        let t = tokens.peek(1).expect("EOF got through token type check");
+                        if !matches!(t.get_token_type(), TokenType::Identifier(_)) {
+                            return ParseError::from_token(&t, ExpectedIdentifierAfterComma);
+                        }
                     }
                     _ => return ParseError::from_token(token, ExpectedCloseParenOrComma),
                 }
@@ -156,7 +225,7 @@ fn parse_function_or_declare(
             let return_type = match token.get_token_type() {
                 TokenType::OpenSq => {
                     let type_token = tokens.next().expect("EOF got through open sq token check");
-                    let Some(type_of) = Type::from_token(&type_token) else {
+                    let Some(type_of) = Type::from_token(&type_token, false) else {
                         return ParseError::from_token(
                             &type_token,
                             ExpectedTypeAnnotationForReturnType,
@@ -176,15 +245,10 @@ fn parse_function_or_declare(
                 TokenType::OpenBrace => None,
                 _ => return ParseError::from_token(&token, ExpectedOpenSqOrOpenBrace),
             };
-            let arguments = if !args_and_types.is_empty() {
-                Some(args_and_types)
-            } else {
-                None
-            };
             return Ok(Statement::Fn {
                 then_do: Box::new(Statement::Block(parse_statements(tokens, true)?)),
                 identifier,
-                arguments,
+                arguments: args_and_types,
                 return_type,
             });
         }
@@ -194,27 +258,47 @@ fn parse_function_or_declare(
     }
 }
 
-fn parse_expr(
-    expr_tokens: &mut Peekable<IntoIter<Token>>,
-    min_bp: u8,
-) -> Result<Expression, ParseError> {
-    let error = ParseError::from_token(
-        expr_tokens.peek().expect("EOF got through type check"),
-        UnexpectedTokenInExpression,
-    );
-    let mut left: Expression = match expr_tokens.next() {
+fn parse_function_call(tokens: &mut TokenStream, id: String) -> Result<Expression, ParseError> {
+    let mut exprs = vec![];
+    let t = tokens.peek(1).expect("EOF got through type check");
+    if t.get_token_type() == &TokenType::CloseParen {
+        tokens.next();
+        return Ok(Expression::FnCall {
+            identifier: id,
+            arguments: exprs,
+        });
+    }
+    loop {
+        exprs.push(parse_expr(tokens, 0)?);
+        let t = tokens.next().expect("EOF got through type check");
+        match t.get_token_type() {
+            TokenType::Comma => (),
+            TokenType::CloseParen => break,
+            _ => return ParseError::from_token(&t, ExpectedCloseParenOrCommaFunctionCall),
+        }
+    }
+    Ok(Expression::FnCall {
+        identifier: id,
+        arguments: exprs,
+    })
+}
+
+fn parse_expr(tokens: &mut TokenStream, min_bp: u8) -> Result<Expression, ParseError> {
+    let revert_token = tokens.peek_clone(1).expect("EOF got through type check");
+    let error = ParseError::from_token(&revert_token, UnexpectedTokenInExpression);
+    let mut left: Expression = match tokens.next() {
         Some(t) => match t.get_token_type_consume() {
             TokenType::Exclamationmark => Expression::Unary {
                 op: UnaryOp::Not,
-                expression: Box::new(parse_expr(expr_tokens, 7)?),
+                expression: Box::new(parse_expr(tokens, 7)?),
             },
             TokenType::Minus => Expression::Unary {
                 op: UnaryOp::Neg,
-                expression: Box::new(parse_expr(expr_tokens, 7)?),
+                expression: Box::new(parse_expr(tokens, 7)?),
             },
             TokenType::OpenParen => {
-                let e = parse_expr(expr_tokens, 0)?;
-                let t = expr_tokens.next().expect("EOF got through type check");
+                let e = parse_expr(tokens, 0)?;
+                let t = tokens.next().expect("EOF got through type check");
                 if t.get_token_type() != &TokenType::CloseParen {
                     return ParseError::from_token(&t, ExpectedCloseParenInExpr);
                 }
@@ -223,13 +307,29 @@ fn parse_expr(
             TokenType::Number(n) => Expression::Number(n),
             TokenType::Decimal(d) => Expression::Decimal(d),
             TokenType::Bool(b) => Expression::Bool(b),
-            TokenType::Identifier(x) => Expression::Identifier(x),
-            _ => return error,
+            TokenType::Identifier(x) => {
+                let t = tokens.peek(1).expect("EOF got through token type check");
+                match t.get_token_type() {
+                    TokenType::OpenParen => {
+                        tokens.next();
+                        parse_function_call(tokens, x)?
+                    }
+                    _ => Expression::Identifier(x),
+                }
+            }
+            TokenType::Eof => {
+                tokens.add_eof();
+                return error;
+            }
+            _ => {
+                tokens.add_token(revert_token);
+                return error;
+            }
         },
         None => unreachable!(),
     };
     loop {
-        match expr_tokens.peek() {
+        match tokens.peek(1) {
             Some(t) => {
                 let bind: (u8, BinaryOp) = match t.get_token_type() {
                     TokenType::Minus => (5, BinaryOp::Subtract),
@@ -250,8 +350,8 @@ fn parse_expr(
                 if min_bp >= bind.0 {
                     break;
                 }
-                expr_tokens.next();
-                let right = parse_expr(expr_tokens, bind.0)?;
+                tokens.next();
+                let right = parse_expr(tokens, bind.0)?;
                 left = Expression::Binary {
                     op: bind.1,
                     expression0: Box::new(left),
@@ -265,7 +365,7 @@ fn parse_expr(
 }
 
 fn parse_declare(
-    tokens: &mut Peekable<IntoIter<Token>>,
+    tokens: &mut TokenStream,
     type_of: Type,
     identifier: String,
 ) -> Result<Statement, ParseError> {
@@ -285,6 +385,7 @@ fn parse_declare(
 pub struct ParseError {
     type_of: ParseErrorType,
     line_number: u64,
+    char_number: u64,
     token_type: TokenType,
 }
 impl ParseError {
@@ -292,6 +393,7 @@ impl ParseError {
         Err(ParseError {
             type_of: error,
             line_number: token.get_line(),
+            char_number: token.get_char(),
             token_type: token.clone().get_token_type_consume(),
         })
     }
@@ -300,8 +402,8 @@ impl Display for ParseError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtRslt {
         write!(
             f,
-            "Error: {} in line {}, found token type: '{}'",
-            self.type_of, self.line_number, self.token_type
+            "Parse Error: {} in line {}:{}, found token type: '{}'",
+            self.type_of, self.line_number, self.char_number, self.token_type
         )
     }
 }
@@ -324,10 +426,11 @@ pub enum ParseErrorType {
     ExpectedCloseBrace,
     ExpectedOpenBrace,
     ExpectedSemicolon,
+    ExpectedIdentifierAfterComma,
+    ExpectedCloseParenOrCommaFunctionCall,
     UnexpectedTokenInExpression,
     InvalidTypeAnnotation,
     CouldNotInferTypeOfDeclaredVar,
-    UnexpectedToken,
 }
 impl Display for ParseErrorType {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtRslt {
@@ -377,100 +480,13 @@ impl Display for ParseErrorType {
             CouldNotInferTypeOfDeclaredVar => {
                 "Could not infer type of declared variable. Please include a type annotation"
             }
-            UnexpectedToken => "Unexpected token in stream",
+            ExpectedCloseParenOrCommaFunctionCall => {
+                "Expected ')' or ',' in function call ( x(10 >>> ) <<< ) ( x(10 >>> , <<< 3) )"
+            }
+            ExpectedIdentifierAfterComma => {
+                "Expected variable after comma in function declaration ( ?x(y[num], >>> z <<< [num]) {} )"
+            }
         };
         write!(f, "{}", s)
     }
-}
-
-#[derive(Debug)]
-pub enum Statement {
-    Declare {
-        identifier: String,
-        value: Expression,
-        type_of: Type,
-    },
-    Reassign {
-        identifier: String,
-        value: Expression,
-    },
-    Expression(Expression),
-    Block(Vec<Statement>),
-    If {
-        condition: Expression,
-        then_do: Vec<Statement>,
-        else_do: Option<Box<Statement>>,
-    },
-    While {
-        condition: Expression,
-        then_do: Box<Statement>,
-    },
-    Fn {
-        identifier: String,
-        arguments: Option<Vec<(String, Type)>>,
-        return_type: Option<Type>,
-        then_do: Box<Statement>,
-    },
-    FnCall {
-        identifier: String,
-        arguments: Vec<(String, Type)>,
-    },
-    Return(Option<Expression>),
-}
-
-#[derive(Debug)]
-pub enum Type {
-    Num,
-    Dec,
-    Bol,
-}
-impl Type {
-    fn from_token(token: &Token) -> Option<Type> {
-        match token.get_token_type() {
-            TokenType::NumType => Some(Type::Num),
-            TokenType::DecType => Some(Type::Dec),
-            TokenType::BolType => Some(Type::Bol),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum Expression {
-    Number(i64),
-    Decimal(f64),
-    Bool(bool),
-    Identifier(String),
-    Unary {
-        op: UnaryOp,
-        expression: Box<Expression>,
-    }, // Unary meaning one expression being operated on
-    Binary {
-        op: BinaryOp,
-        expression0: Box<Expression>,
-        expression1: Box<Expression>,
-    }, // Binary meaning two expressions
-}
-
-#[derive(Debug)]
-pub enum UnaryOp {
-    Neg,
-    Not,
-}
-
-#[derive(Debug)]
-pub enum BinaryOp {
-    Add,
-    Subtract,
-    Multiply,
-    Divide,
-    Modulo,
-    Eq,
-    NotEq,
-    Less,
-    Greater,
-    LessEq,
-    GreaterEq,
-    And,
-    Or,
 }

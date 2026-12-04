@@ -1,20 +1,81 @@
 use crate::tokens::TokenType::*;
 use std::fmt::{Display, Formatter, Result as FmtRslt};
 
+pub struct TokenStream {
+    stream: Vec<Token>,
+}
+
+impl TokenStream {
+    pub fn from_vec(vector: Vec<Token>) -> Self {
+        let mut v = vector;
+        v.reverse();
+        TokenStream { stream: v }
+    }
+    pub fn next(&mut self) -> Option<Token> {
+        self.stream.pop()
+    }
+    pub fn peek(&mut self, tokens_ahead: usize) -> Option<&Token> {
+        if self.stream.len() < tokens_ahead {
+            return None;
+        }
+        if let Some(t) = self.stream.get(self.stream.len() - tokens_ahead) {
+            Some(t)
+        } else {
+            None
+        }
+    }
+    pub fn peek_clone(&self, tokens_ahead: usize) -> Option<Token> {
+        if self.stream.len() < tokens_ahead {
+            return None;
+        }
+        if let Some(t) = self.stream.get(self.stream.len() - tokens_ahead) {
+            Some(t.clone())
+        } else {
+            None
+        }
+    }
+    pub fn add_eof(&mut self) {
+        self.stream.push(Token {
+            char_number: 0,
+            token_type: TokenType::Eof,
+            line_number: 0,
+        });
+    }
+    pub fn add_token(&mut self, token: Token) {
+        self.stream.reverse();
+        self.stream.push(token);
+        self.stream.reverse();
+    }
+}
+
+impl Display for TokenStream {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtRslt {
+        let mut v = self.stream.clone();
+        v.reverse();
+        v.iter().try_for_each(|x| writeln!(f, "{}", x))
+    }
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub struct Token {
     token_type: TokenType,
     line_number: u64,
+    char_number: u64,
 }
+
 impl Token {
-    pub fn new(token_type: TokenType, line_number: u64) -> Self {
+    pub fn new(token_type: TokenType, line_number: u64, char_number: u64) -> Self {
         Token {
             token_type,
             line_number,
+            char_number,
         }
     }
     pub fn get_line(&self) -> u64 {
         self.line_number
+    }
+    pub fn get_char(&self) -> u64 {
+        self.char_number
     }
     pub fn get_token_type(&self) -> &TokenType {
         &self.token_type
@@ -23,16 +84,15 @@ impl Token {
         self.token_type
     }
 }
+
 impl Display for Token {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtRslt {
-        write!(f, "Token {} in line {}", self.token_type, self.line_number)
+        write!(
+            f,
+            "Token {} in line {}:{}",
+            self.token_type, self.line_number, self.char_number
+        )
     }
-}
-
-#[derive(Debug, PartialEq)]
-pub enum LexError {
-    InvalidToken(String, u64),
-    InvalidNumber(String, u64),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -80,6 +140,7 @@ pub enum TokenType {
     Comma,
     Eof,
 }
+
 impl TokenType {
     pub fn from_word(word: String) -> Result<TokenType, String> {
         match word.as_str() {
@@ -93,11 +154,14 @@ impl TokenType {
             "num" => Ok(TokenType::NumType),
             "dec" => Ok(TokenType::DecType),
             "bol" => Ok(TokenType::BolType),
-            x if x.is_ascii() => Ok(TokenType::Identifier(x.to_string())),
+            x if x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                Ok(TokenType::Identifier(x.to_string()))
+            }
             _ => Err(word),
         }
     }
 }
+
 impl Display for TokenType {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtRslt {
         let s = match self {
